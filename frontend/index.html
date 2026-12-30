@@ -5,16 +5,23 @@
   body { font-family: sans-serif; max-width: 700px; margin: 30px auto; padding: 0 16px; }
   button { margin-right: 8px; padding: 8px 12px; cursor: pointer; }
   li { margin: 8px 0; }
+  figure { display: inline-block; width: 31%; margin: 0 1% 0 0; }
+  figure img, svg { width: 100%; }
 </style>
 <h1>SAKSHI claim review</h1>
 <p>All data is SYNTHETIC. The officer decides.</p>
 <div id="claims"></div>
 <h2 id="name"></h2>
+<h3>Satellite pictures (whole area)</h3>
+<figure><img src="/images/before.png"><figcaption>Before</figcaption></figure>
+<figure><img src="/images/flood.png"><figcaption>Flood</figcaption></figure>
+<figure><img src="/images/after.png"><figcaption>After</figcaption></figure>
+<h3>Field greenness this year (red line = flood)</h3>
+<svg id="chart" viewBox="0 0 600 200"></svg>
 <h3>Checklist</h3>
 <ul id="checklist"></ul>
 <h3>Cheapest next evidence</h3>
 <ol id="next"></ol>
-
 <h3>Statements</h3>
 <ul id="statements"></ul>
 <input id="who" placeholder="Made-up name">
@@ -23,6 +30,7 @@
 <button id="save">Add statement</button>
 <script>
   const get = (url) => fetch(url).then((r) => r.json());
+  const value = (id) => document.getElementById(id).value.trim();
 
   function fill(id, lines) {
     document.getElementById(id).replaceChildren(...lines.map((text) => {
@@ -32,16 +40,30 @@
     }));
   }
 
+  function draw({ flood_date, points }) {
+    const year = flood_date.slice(0, 4);
+    const start = Date.parse(`${year}-01-01`);
+    const x = (d) => ((Date.parse(d) - start) / (365 * 86400000)) * 600;
+    const y = (v) => 180 - v * 170;
+    const line = points.map((p) => `${x(p.date)},${y(p.ndvi)}`).join(" ");
+    document.getElementById("chart").innerHTML =
+      `<polyline points="${line}" fill="none" stroke="green" stroke-width="2"/>
+       <line x1="${x(flood_date)}" x2="${x(flood_date)}" y1="0" y2="180" stroke="red"/>
+       <text x="0" y="197" font-size="12">Jan</text>
+       <text x="575" y="197" font-size="12">Dec</text>`;
+  }
+
   async function show(parcel) {
     const items = await get(`/parcels/${parcel.id}/checklist`);
     const steps = await get(`/parcels/${parcel.id}/next`);
+    const said = await get(`/parcels/${parcel.id}/statements`);
+    draw(await get(`/parcels/${parcel.id}/ndvi`));
     document.getElementById("name").textContent = parcel.label;
     fill("checklist", items.map((i) => `${i.item}: ${i.status.toUpperCase()} (${i.reason})`));
     fill("next", steps.map((s) => s.action));
-	    const said = await get(`/parcels/${parcel.id}/statements`);
-    fill("statements", said.map((s) => `${s.name}, ${s.role}: ${s.text} [${s.intact ? "signed" : "CHANGED AFTER SIGNING"}]`));
+    fill("statements", said.map((s) =>
+      `${s.name}, ${s.role}: ${s.text} [${s.intact ? "signed" : "CHANGED AFTER SIGNING"}]`));
     document.getElementById("save").onclick = async () => {
-      const value = (id) => document.getElementById(id).value.trim();
       if (!value("who") || !value("text")) return;
       await fetch(`/parcels/${parcel.id}/statements`, {
         method: "POST",

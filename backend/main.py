@@ -52,3 +52,17 @@ def list_statements(pid: str):
 def new_statement(pid: str, s: Statement):
     add_statement(pid, f"{s.name} (SYNTHETIC)", s.role, s.text)
     return {"saved": True}
+
+import pandas as pd
+from fastapi.staticfiles import StaticFiles
+
+app.mount("/images", StaticFiles(directory=f"{DATA}/images"), name="images")
+
+
+@app.get("/parcels/{pid}/ndvi")
+def parcel_ndvi(pid: str):
+    with open(f"{DATA}/event.json") as f:
+        flood = json.load(f)["flood_date"]
+    df = pd.read_csv(f"{DATA}/ndvi_timeseries.csv")
+    rows = df[(df.pid == pid) & df.date.str.startswith(flood[:4])]
+    return {"flood_date": flood, "points": rows[["date", "ndvi"]].to_dict("records")}
