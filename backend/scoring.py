@@ -40,3 +40,19 @@ def checklist(pid, data):
 
     items.append(item("Neighbour or official statement", "missing", "None collected yet"))
     return items
+
+
+
+# Cheapest first. The order is our own rough judgement of effort.
+NEXT_STEPS = [
+    ("Neighbour or official statement", "Ask a neighbour or village official for a statement"),
+    ("Flood on field", "Ask for a dated photo of the flooded field"),
+    ("Crop before flood", "Ask for seed or fertiliser receipts"),
+    ("Field size", "Send someone to measure and check the field"),
+]
+
+
+def next_evidence(pid, data):
+    """Gaps in the checklist, with the easiest one to fill first."""
+    gaps = {i["item"] for i in checklist(pid, data) if i["status"] != "present"}
+    return [{"gap": name, "action": action} for name, action in NEXT_STEPS if name in gaps]

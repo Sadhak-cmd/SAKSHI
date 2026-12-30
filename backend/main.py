@@ -21,3 +21,8 @@ from backend.scoring import checklist
 @app.get("/parcels/{pid}/checklist")
 def parcel_checklist(pid: str):
     return checklist(pid, DATA)
+from backend.scoring import next_evidence
+
+@app.get("/parcels/{pid}/next")
+def parcel_next(pid: str):
+    return next_evidence(pid, DATA)
