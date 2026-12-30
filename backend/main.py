@@ -26,3 +26,8 @@ from backend.scoring import next_evidence
 @app.get("/parcels/{pid}/next")
 def parcel_next(pid: str):
     return next_evidence(pid, DATA)
+from fastapi.responses import FileResponse
+
+@app.get("/")
+def home():
+    return FileResponse("frontend/index.html")

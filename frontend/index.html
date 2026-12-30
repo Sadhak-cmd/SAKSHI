@@ -1,0 +1,45 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>SAKSHI</title>
+<style>
+  body { font-family: sans-serif; max-width: 700px; margin: 30px auto; padding: 0 16px; }
+  button { margin-right: 8px; padding: 8px 12px; cursor: pointer; }
+  li { margin: 8px 0; }
+</style>
+<h1>SAKSHI claim review</h1>
+<p>All data is SYNTHETIC. The officer decides.</p>
+<div id="claims"></div>
+<h2 id="name"></h2>
+<h3>Checklist</h3>
+<ul id="checklist"></ul>
+<h3>Cheapest next evidence</h3>
+<ol id="next"></ol>
+<script>
+  const get = (url) => fetch(url).then((r) => r.json());
+
+  function fill(id, lines) {
+    document.getElementById(id).replaceChildren(...lines.map((text) => {
+      const li = document.createElement("li");
+      li.textContent = text;
+      return li;
+    }));
+  }
+
+  async function show(parcel) {
+    const items = await get(`/parcels/${parcel.id}/checklist`);
+    const steps = await get(`/parcels/${parcel.id}/next`);
+    document.getElementById("name").textContent = parcel.label;
+    fill("checklist", items.map((i) => `${i.item}: ${i.status.toUpperCase()} (${i.reason})`));
+    fill("next", steps.map((s) => s.action));
+  }
+
+  get("/parcels").then((parcels) => {
+    for (const p of parcels) {
+      const button = document.createElement("button");
+      button.textContent = p.id;
+      button.onclick = () => show(p);
+      document.getElementById("claims").append(button);
+    }
+    show(parcels[0]);
+  });
+</script>
