@@ -31,3 +31,24 @@ from fastapi.responses import FileResponse
 @app.get("/")
 def home():
     return FileResponse("frontend/index.html")
+
+from pydantic import BaseModel
+
+from backend.db import add_statement, get_statements
+
+
+class Statement(BaseModel):
+    name: str
+    role: str
+    text: str
+
+
+@app.get("/parcels/{pid}/statements")
+def list_statements(pid: str):
+    return get_statements(pid)
+
+
+@app.post("/parcels/{pid}/statements")
+def new_statement(pid: str, s: Statement):
+    add_statement(pid, f"{s.name} (SYNTHETIC)", s.role, s.text)
+    return {"saved": True}

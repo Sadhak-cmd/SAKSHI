@@ -14,6 +14,13 @@
 <ul id="checklist"></ul>
 <h3>Cheapest next evidence</h3>
 <ol id="next"></ol>
+
+<h3>Statements</h3>
+<ul id="statements"></ul>
+<input id="who" placeholder="Made-up name">
+<select id="role"><option>Neighbour</option><option>Village official</option></select>
+<input id="text" placeholder="What did they see?">
+<button id="save">Add statement</button>
 <script>
   const get = (url) => fetch(url).then((r) => r.json());
 
@@ -31,6 +38,20 @@
     document.getElementById("name").textContent = parcel.label;
     fill("checklist", items.map((i) => `${i.item}: ${i.status.toUpperCase()} (${i.reason})`));
     fill("next", steps.map((s) => s.action));
+	    const said = await get(`/parcels/${parcel.id}/statements`);
+    fill("statements", said.map((s) => `${s.name}, ${s.role}: ${s.text}`));
+    document.getElementById("save").onclick = async () => {
+      const value = (id) => document.getElementById(id).value.trim();
+      if (!value("who") || !value("text")) return;
+      await fetch(`/parcels/${parcel.id}/statements`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: value("who"), role: value("role"), text: value("text") }),
+      });
+      document.getElementById("who").value = "";
+      document.getElementById("text").value = "";
+      show(parcel);
+    };
   }
 
   get("/parcels").then((parcels) => {

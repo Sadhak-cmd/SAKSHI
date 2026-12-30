@@ -4,6 +4,7 @@ from datetime import date, timedelta
 import pandas as pd
 
 import config
+from backend.db import get_statements
 
 
 def item(name, status, reason):
@@ -38,9 +39,13 @@ def checklist(pid, data):
     else:
         items.append(item("Field size", "uncertain", "Too few pixels to measure"))
 
-    items.append(item("Neighbour or official statement", "missing", "None collected yet"))
-    return items
+    count = len(get_statements(pid))
+    if count:
+        items.append(item("Neighbour or official statement", "present", f"{count} collected, not signed yet"))
+    else:
+        items.append(item("Neighbour or official statement", "missing", "None collected yet"))
 
+    return items
 
 
 # Cheapest first. The order is our own rough judgement of effort.
