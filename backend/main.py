@@ -66,3 +66,8 @@ def parcel_ndvi(pid: str):
     df = pd.read_csv(f"{DATA}/ndvi_timeseries.csv")
     rows = df[(df.pid == pid) & df.date.str.startswith(flood[:4])]
     return {"flood_date": flood, "points": rows[["date", "ndvi"]].to_dict("records")}
+
+@app.get("/fields")
+def fields():
+    with open(f"{DATA}/parcels.geojson") as f:
+        return json.load(f)

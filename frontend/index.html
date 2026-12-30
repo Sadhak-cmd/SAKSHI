@@ -86,3 +86,31 @@
     show(parcels[0]);
   });
 </script>
+
+<script>
+  get("/fields").then(({ features }) => {
+    const all = features.flatMap((f) => f.geometry.coordinates[0]);
+    const xs = all.map((c) => c[0]), ys = all.map((c) => c[1]);
+    const left = Math.min(...xs), top = Math.max(...ys);
+    const scale = 580 / Math.max(Math.max(...xs) - left, top - Math.min(...ys));
+    const ns = "http://www.w3.org/2000/svg";
+    const map = document.createElementNS(ns, "svg");
+    map.setAttribute("viewBox", `0 0 600 ${20 + (top - Math.min(...ys)) * scale}`);
+
+    for (const f of features) {
+      const shape = document.createElementNS(ns, "polygon");
+      shape.setAttribute("points", f.geometry.coordinates[0]
+        .map(([x, y]) => `${10 + (x - left) * scale},${10 + (top - y) * scale}`).join(" "));
+      const claim = f.properties.role === "claim";
+      shape.setAttribute("fill", claim ? "orange" : "lightgray");
+      shape.setAttribute("stroke", "black");
+      if (claim) {
+        shape.style.cursor = "pointer";
+        shape.onclick = () => [...document.querySelectorAll("#claims button")]
+          .find((b) => b.textContent === f.properties.id).click();
+      }
+      map.append(shape);
+    }
+    document.getElementById("name").before(map);
+  });
+</script>
