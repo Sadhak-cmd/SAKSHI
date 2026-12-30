@@ -26,8 +26,10 @@ EVENT_PATH = DATA_DIR / "event.json"
 OUT_CSV_PATH = DATA_DIR / "ndvi_timeseries.csv"
 
 BUFFER_METERS = -10
+BUFFER_MAX_ERROR_METERS = 1
 CLOUD_MAX_PCT = 90
 SCALE_METERS = 10
+REDUCE_CRS = "EPSG:32643"
 YEARS_BACK = 3
 
 
@@ -92,15 +94,18 @@ def count_rows_by_year(rows: Iterable[Tuple[str, str, float, int]]) -> Dict[int,
 def build_parcel_collection(ee: Any, parcels_geojson: Dict[str, Any]) -> Tuple[Any, Any]:
     """Build an EE FeatureCollection with polygons shrunk inward by 10 m."""
     features = []
+    shrunk_items: List[Tuple[str, Any]] = []
     for feat in parcels_geojson["features"]:
         pid = feat["properties"]["id"]
         geom = ee.Geometry(feat["geometry"])
-        shrunk = geom.buffer(BUFFER_METERS)
-        # Fall back to the original polygon when shrinking makes it empty.
-        safe_geom = ee.Geometry(
-            ee.Algorithms.If(shrunk.area(maxError=1).gt(0), shrunk, geom)
-        )
-        features.append(ee.Feature(safe_geom, {"pid": pid}))
+        shrunk = geom.buffer(BUFFER_METERS, BUFFER_MAX_ERROR_METERS)
+        shrunk_items.append((pid, shrunk))
+        features.append(ee.Feature(shrunk, {"pid": pid}))
+
+    areas = ee.List([s.area(maxError=1) for _, s in shrunk_items]).getInfo()
+    for (pid, _), area in zip(shrunk_items, areas):
+        if area is None or area <= 0:
+            raise ValueError(f"Shrunk polygon is empty for parcel {pid}")
 
     parcels_fc = ee.FeatureCollection(features)
     return parcels_fc, parcels_fc.geometry().bounds()
@@ -134,6 +139,7 @@ def fetch_year(
                 collection=parcels_fc,
                 reducer=reducer,
                 scale=SCALE_METERS,
+                crs=REDUCE_CRS,
             )
             .map(lambda f: f.set("date", date_str).setGeometry(None))
         )
@@ -156,7 +162,7 @@ def main() -> None:
     reducer = ee.Reducer.median().combine(
         reducer2=ee.Reducer.count(),
         sharedInputs=True,
-    )
+    ).unweighted()
 
     raw_rows: List[Dict[str, Any]] = []
     for year in years:
