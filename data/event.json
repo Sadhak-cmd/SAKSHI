@@ -1,11 +1,11 @@
 {
-    "name": "EVENT NAME (fill in)",
-    "flood_date": "YYYY-MM-DD",
+    "name": "Marathwada floods, September 2025",
+    "flood_date": "2025-09-22",
     "bounds": [
-        "west",
-        "south",
-        "east",
-        "north"
+        0,
+        0,
+        0,
+        0
     ],
     "harvest_window_mmdd": [
         "10-15",
