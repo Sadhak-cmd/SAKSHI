@@ -6,7 +6,7 @@
             "properties": {
                 "id": "P1",
                 "role": "claim",
-                "label": "Ramesh Patil (SYNTHETIC)",
+                "label": "Ramesh Patil (SYNTHETIC) (SIMULATED DAMAGE)",
                 "crop": "soybean"
             },
             "geometry": {
