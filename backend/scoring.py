@@ -39,9 +39,9 @@ def checklist(pid, data):
     else:
         items.append(item("Field size", "uncertain", "Too few pixels to measure"))
 
-    count = len(get_statements(pid))
+    count = len([s for s in get_statements(pid) if s["intact"]])
     if count:
-        items.append(item("Neighbour or official statement", "present", f"{count} collected, not signed yet"))
+        items.append(item("Neighbour or official statement", "present", f"{count} signed and unchanged"))
     else:
         items.append(item("Neighbour or official statement", "missing", "None collected yet"))
 

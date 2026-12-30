@@ -39,7 +39,7 @@
     fill("checklist", items.map((i) => `${i.item}: ${i.status.toUpperCase()} (${i.reason})`));
     fill("next", steps.map((s) => s.action));
 	    const said = await get(`/parcels/${parcel.id}/statements`);
-    fill("statements", said.map((s) => `${s.name}, ${s.role}: ${s.text}`));
+    fill("statements", said.map((s) => `${s.name}, ${s.role}: ${s.text} [${s.intact ? "signed" : "CHANGED AFTER SIGNING"}]`));
     document.getElementById("save").onclick = async () => {
       const value = (id) => document.getElementById(id).value.trim();
       if (!value("who") || !value("text")) return;
