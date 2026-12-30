@@ -16,3 +16,8 @@ def parcels():
         for p in features
         if p["properties"]["role"] == "claim"
     ]
+from backend.scoring import checklist
+
+@app.get("/parcels/{pid}/checklist")
+def parcel_checklist(pid: str):
+    return checklist(pid, DATA)

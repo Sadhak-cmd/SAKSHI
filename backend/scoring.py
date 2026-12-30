@@ -1,0 +1,42 @@
+import json
+from datetime import date, timedelta
+
+import pandas as pd
+
+import config
+
+
+def item(name, status, reason):
+    return {"item": name, "status": status, "reason": reason}
+
+
+def checklist(pid, data):
+    """What the officer can and cannot rely on for one parcel. No scores."""
+    with open(f"{data}/event.json") as f:
+        flood = date.fromisoformat(json.load(f)["flood_date"])
+    stats = pd.read_csv(f"{data}/flood_stats.csv").set_index("pid").loc[pid]
+    ndvi = pd.read_csv(f"{data}/ndvi_timeseries.csv", parse_dates=["date"])
+
+    start, end = (pd.Timestamp(flood + timedelta(days=d)) for d in config.PRE_WINDOW_DAYS)
+    before = ndvi[(ndvi.pid == pid) & ndvi.date.between(start, end)].ndvi
+
+    items = []
+    if before.empty:
+        items.append(item("Crop before flood", "missing", "No clear satellite image"))
+    elif before.median() >= config.PRESENT_NDVI:
+        items.append(item("Crop before flood", "present", "Field was green"))
+    else:
+        items.append(item("Crop before flood", "uncertain", "Field was not clearly green"))
+
+    if stats.flooded_fraction >= config.FLOOD_FRAC:
+        items.append(item("Flood on field", "present", "Radar shows water"))
+    else:
+        items.append(item("Flood on field", "uncertain", "Radar did not confirm it"))
+
+    if stats.pure_pixels >= config.MIN_PURE_PIXELS:
+        items.append(item("Field size", "present", "Enough pixels to measure"))
+    else:
+        items.append(item("Field size", "uncertain", "Too few pixels to measure"))
+
+    items.append(item("Neighbour or official statement", "missing", "None collected yet"))
+    return items
