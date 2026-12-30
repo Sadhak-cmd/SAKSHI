@@ -1,0 +1,18 @@
+import json
+from fastapi import FastAPI
+
+app = FastAPI()
+DATA = "data_fixture"  # change to "data" once real data is ready
+
+# Fake answers until the real damage test is ready
+STUB = {"P1": "supports_flood_loss", "P2": "seasonal_pattern", "P3": "low_confidence"}
+
+@app.get("/parcels")
+def parcels():
+    with open(f"{DATA}/parcels.geojson") as f:
+        features = json.load(f)["features"]
+    return [
+        {**p["properties"], "signal": STUB[p["properties"]["id"]]}
+        for p in features
+        if p["properties"]["role"] == "claim"
+    ]
