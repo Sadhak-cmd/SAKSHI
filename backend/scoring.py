@@ -11,6 +11,14 @@ def item(name, status, reason):
     return {"item": name, "status": status, "reason": reason}
 
 
+def _statement_item(name, statements, role):
+    """Count only intact statements whose role matches this checklist row."""
+    count = len([s for s in statements if s["intact"] and s["role"] == role])
+    if count:
+        return item(name, "present", f"{count} signed and unchanged")
+    return item(name, "missing", "None collected yet")
+
+
 def checklist(pid, data):
     """What the officer can and cannot rely on for one parcel. No scores."""
     with open(f"{data}/event.json") as f:
@@ -27,30 +35,29 @@ def checklist(pid, data):
     elif before.median() >= config.PRESENT_NDVI:
         items.append(item("Crop before flood", "present", "Field was green"))
     else:
-        items.append(item("Crop before flood", "uncertain", "Field was not clearly green"))
+        items.append(item("Crop before flood", "missing", "Field was not clearly green"))
 
     if stats.flooded_fraction >= config.FLOOD_FRAC:
         items.append(item("Flood on field", "present", "Radar shows water"))
     else:
-        items.append(item("Flood on field", "uncertain", "Radar did not confirm it"))
+        items.append(item("Flood on field", "missing", "Radar did not confirm it"))
 
     if stats.pure_pixels >= config.MIN_PURE_PIXELS:
         items.append(item("Field size", "present", "Enough pixels to measure"))
     else:
         items.append(item("Field size", "uncertain", "Too few pixels to measure"))
 
-    count = len([s for s in get_statements(pid) if s["intact"]])
-    if count:
-        items.append(item("Neighbour or official statement", "present", f"{count} signed and unchanged"))
-    else:
-        items.append(item("Neighbour or official statement", "missing", "None collected yet"))
+    statements = get_statements(pid)
+    items.append(_statement_item("Neighbour statement", statements, "Neighbour"))
+    items.append(_statement_item("Official statement", statements, "Village official"))
 
     return items
 
 
 # Cheapest first. The order is our own rough judgement of effort.
 NEXT_STEPS = [
-    ("Neighbour or official statement", "Ask a neighbour or village official for a statement"),
+    ("Neighbour statement", "Ask a neighbour for a statement"),
+    ("Official statement", "Ask a village official for a statement"),
     ("Flood on field", "Ask for a dated photo of the flooded field"),
     ("Crop before flood", "Ask for seed or fertiliser receipts"),
     ("Field size", "Send someone to measure and check the field"),
