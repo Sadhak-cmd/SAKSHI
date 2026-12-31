@@ -34,8 +34,9 @@ class TestAttestations(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_create_link_submit_and_view_in_claim(self):
-        # Create link for seeded claim P1.
-        res = self.client.post("/api/claims/P1/attest-links")
+        # Create a claim for parcel P1, then a link for it.
+        cid = self.client.post("/api/claims", json={"parcel_id": "P1"}).json()["id"]
+        res = self.client.post(f"/api/claims/{cid}/attest-links")
         self.assertEqual(res.status_code, 200)
         link = res.json()
         token = link["token"]
@@ -44,7 +45,7 @@ class TestAttestations(unittest.TestCase):
         # Fetch link details for UI.
         info = self.client.get(f"/api/attest-links/{token}")
         self.assertEqual(info.status_code, 200)
-        self.assertEqual(info.json()["claim_id"], "P1")
+        self.assertEqual(info.json()["claim_id"], cid)
         self.assertIsNone(info.json()["used_at"])
 
         # Submit attestation payload.
@@ -72,7 +73,7 @@ class TestAttestations(unittest.TestCase):
         self.assertEqual(dup.status_code, 409)
 
         # Record appears in GET /api/claims/P1.
-        claim = self.client.get("/api/claims/P1")
+        claim = self.client.get(f"/api/claims/{cid}")
         self.assertEqual(claim.status_code, 200)
         attestations = claim.json()["attestations"]
         self.assertEqual(len(attestations), 1)

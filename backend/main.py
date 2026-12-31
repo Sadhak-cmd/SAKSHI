@@ -1,29 +1,69 @@
 """FastAPI backend for SAKSHI (SYNTHETIC flood-loss claim prototype)."""
 
-import datetime
-from pathlib import Path
-from typing import Any, Dict, List, Optional
+import json
+import os
+from datetime import datetime, timezone
+from typing import Literal, Optional
 
+import pandas as pd
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import Response
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from backend import db
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
-FRONTEND_DIR = REPO_ROOT / "frontend"
+from backend.analysis_stub import analyse_parcel
+from backend.db import (
+    add_attestation,
+    add_statement,
+    create_attest_link,
+    create_claim,
+    get_attest_link,
+    get_attestations,
+    get_claim,
+    get_packets,
+    get_statements,
+    list_claims,
+)
+from backend.packet import create_packet, make_pdf, tamper_packet, verify_packet
+from backend.scoring import (
+    build_analysis_context,
+    checklist,
+    evaluate_checklist,
+    next_evidence,
+    plan_gaps,
+)
 
 app = FastAPI(title="SAKSHI API (SYNTHETIC)")
+DATA = os.environ.get("SAKSHI_DATA", "data_fixture")
 
 
-@app.on_event("startup")
-def _startup() -> None:
-    db.init_db()
+def load_json(name: str):
+    with open(f"{DATA}/{name}") as f:
+        return json.load(f)
 
 
-def _ensure_ready() -> None:
-    # Also ensure schema exists when tests invoke app without lifespan startup.
-    db.init_db()
+def load_parcels():
+    return load_json("parcels.geojson")["features"]
+
+
+def get_claim_parcel(pid: str):
+    """Return the GeoJSON feature for a claim parcel, or raise 404."""
+    for feature in load_parcels():
+        props = feature["properties"]
+        if props["id"] == pid and props["role"] == "claim":
+            return feature
+    raise HTTPException(status_code=404, detail="Unknown claim parcel")
+
+
+def require_claim(claim_id: str):
+    claim = get_claim(claim_id)
+    if not claim:
+        raise HTTPException(status_code=404, detail="Claim not found")
+    return claim
+
+
+class ClaimCreate(BaseModel):
+    parcel_id: str
 
 
 class Respondent(BaseModel):
@@ -53,72 +93,181 @@ class AttestationPayload(BaseModel):
     submitted_at: Optional[str] = None
 
 
+class Statement(BaseModel):
+    name: str
+    role: Literal["Neighbour", "Village official"]
+    text: str
+
+
+@app.post("/api/claims")
+def api_create_claim(body: ClaimCreate):
+    feature = get_claim_parcel(body.parcel_id)
+    return create_claim(body.parcel_id, feature["properties"]["label"])
+
+
 @app.get("/api/claims")
-def get_claims() -> List[Dict[str, Any]]:
-    _ensure_ready()
-    return db.list_claims()
+def api_list_claims():
+    return list_claims()
+
+
+def claim_evidence(claim):
+    parcel = get_claim_parcel(claim["parcel_id"])
+    event = load_json("event.json")
+    analysis = build_analysis_context(claim["parcel_id"], DATA)
+    attestations = get_attestations(claim["id"])
+    result = evaluate_checklist(analysis, attestations, claim)
+    return parcel, event, analysis, attestations, result
 
 
 @app.get("/api/claims/{claim_id}")
-def get_claim(claim_id: str) -> Dict[str, Any]:
-    _ensure_ready()
-    claim = db.get_claim(claim_id)
-    if not claim:
-        raise HTTPException(status_code=404, detail=f"Claim {claim_id!r} not found")
-    attestations = db.list_attestations(claim_id)
+def api_get_claim(claim_id: str):
+    claim = require_claim(claim_id)
+    parcel, event, analysis, attestations, result = claim_evidence(claim)
     return {
-        **claim,
-        "synthetic_note": "All people, parcels, and attestations are SYNTHETIC.",
+        "claim": claim,
+        "parcel": parcel,
+        "event": event,
+        "analysis": analysis,
         "attestations": attestations,
+        "checklist": result,
+        "gap_planner": plan_gaps(result),
+        "packets": get_packets(claim_id),
     }
 
 
 @app.post("/api/claims/{claim_id}/attest-links")
-def create_attest_link(claim_id: str) -> Dict[str, Any]:
-    _ensure_ready()
-    claim = db.get_claim(claim_id)
-    if not claim:
-        raise HTTPException(status_code=404, detail=f"Claim {claim_id!r} not found")
-    link = db.create_attest_link(claim_id)
-    return {
-        **link,
-        "url": f"/attest.html?token={link['token']}",
-    }
+def api_create_attest_link(claim_id: str):
+    require_claim(claim_id)
+    link = create_attest_link(claim_id)
+    return {**link, "url": f"/attest.html?token={link['token']}"}
 
 
 @app.get("/api/attest-links/{token}")
-def get_attest_link(token: str) -> Dict[str, Any]:
-    _ensure_ready()
-    link = db.get_attest_link(token)
+def api_get_attest_link(token: str):
+    link = get_attest_link(token)
     if not link:
         raise HTTPException(status_code=404, detail="Attestation link not found")
-    claim = db.get_claim(link["claim_id"])
+    claim = require_claim(link["claim_id"])
+    crop = get_claim_parcel(claim["parcel_id"])["properties"].get("crop")
     return {
         **link,
-        "claim": claim,
+        "claim": {**claim, "claimant_label": claim["farmer_label"], "crop": crop},
         "synthetic_note": "All names and parcels are SYNTHETIC.",
     }
 
 
 @app.post("/api/attest/{token}")
-def submit_attestation(token: str, body: AttestationPayload) -> Dict[str, Any]:
-    _ensure_ready()
-    link = db.get_attest_link(token)
+def api_submit_attestation(token: str, body: AttestationPayload):
+    link = get_attest_link(token)
     if not link:
         raise HTTPException(status_code=404, detail="Attestation link not found")
     if link["used_at"] is not None:
         raise HTTPException(status_code=409, detail="Attestation link already used")
-
     payload = body.model_dump()
     if not payload.get("submitted_at"):
-        payload["submitted_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        payload["submitted_at"] = datetime.now(timezone.utc).isoformat()
+    return add_attestation(link["claim_id"], token, payload)
 
-    return db.add_attestation(link["claim_id"], token, payload)
+
+@app.post("/api/claims/{claim_id}/packet")
+def api_create_packet(claim_id: str):
+    claim = require_claim(claim_id)
+    return create_packet(claim, *claim_evidence(claim), DATA)
 
 
-@app.get("/attest.html")
-def serve_attest_page() -> FileResponse:
-    page = FRONTEND_DIR / "attest.html"
-    if not page.is_file():
-        raise HTTPException(status_code=404, detail="attest.html not found")
-    return FileResponse(str(page))
+@app.get("/api/verify/{claim_id}/{version}")
+def api_verify_packet(claim_id: str, version: int):
+    result = verify_packet(claim_id, version)
+    if not result:
+        raise HTTPException(status_code=404, detail="Packet not found")
+    return result
+
+
+@app.post("/api/dev/tamper/{claim_id}")
+def api_dev_tamper(claim_id: str, version: int = 1):
+    result = tamper_packet(claim_id, version)
+    if not result:
+        raise HTTPException(status_code=404, detail="Packet not found")
+    return result
+
+
+@app.get("/api/claims/{claim_id}/packet.pdf")
+def api_packet_pdf(claim_id: str, version: Optional[int] = None):
+    try:
+        pdf_bytes = make_pdf(claim_id, version)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    label = version if version is not None else "latest"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="{claim_id}-v{label}.pdf"'},
+    )
+
+
+@app.get("/api/map")
+def api_map():
+    geojson = load_json("parcels.geojson")
+    for feature in geojson["features"]:
+        props = feature["properties"]
+        if props["role"] == "claim":
+            props["signal"] = analyse_parcel(props["id"], DATA)["signal"]
+    return {
+        "parcels": geojson,
+        "bounds": load_json("event.json")["bounds"],
+        "images": {name: f"/data-images/{name}.png" for name in ("before", "after", "flood")},
+    }
+
+
+@app.get("/parcels")
+def parcels():
+    return [
+        {**p["properties"], "signal": analyse_parcel(p["properties"]["id"], DATA)["signal"]}
+        for p in load_parcels()
+        if p["properties"]["role"] == "claim"
+    ]
+
+
+@app.get("/parcels/{pid}/checklist")
+def parcel_checklist(pid: str):
+    get_claim_parcel(pid)
+    return checklist(pid, DATA)
+
+
+@app.get("/parcels/{pid}/next")
+def parcel_next(pid: str):
+    get_claim_parcel(pid)
+    return next_evidence(pid, DATA)
+
+
+@app.get("/parcels/{pid}/statements")
+def list_statements(pid: str):
+    get_claim_parcel(pid)
+    return get_statements(pid)
+
+
+@app.post("/parcels/{pid}/statements")
+def new_statement(pid: str, s: Statement):
+    get_claim_parcel(pid)
+    add_statement(pid, f"{s.name} (SYNTHETIC)", s.role, s.text)
+    return {"saved": True}
+
+
+@app.get("/parcels/{pid}/ndvi")
+def parcel_ndvi(pid: str):
+    get_claim_parcel(pid)
+    flood = load_json("event.json")["flood_date"]
+    df = pd.read_csv(f"{DATA}/ndvi_timeseries.csv")
+    rows = df[(df.pid == pid) & df.date.str.startswith(flood[:4])]
+    return {"flood_date": flood, "points": rows[["date", "ndvi"]].to_dict("records")}
+
+
+@app.get("/fields")
+def fields():
+    return load_json("parcels.geojson")
+
+
+app.mount("/images", StaticFiles(directory=f"{DATA}/images"), name="images")
+app.mount("/data-images", StaticFiles(directory=f"{DATA}/images"), name="data-images")
+# Mount frontend last so it never shadows API routes.
+app.mount("/", StaticFiles(directory="frontend", html=True), name="frontend")

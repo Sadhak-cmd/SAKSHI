@@ -1,184 +1,223 @@
-"""SQLite database helpers for SAKSHI claims and neighbour attestations."""
+"""SQLite helpers for SAKSHI: claims, attestations, statements and packets."""
 
-import datetime
 import json
 import os
 import secrets
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_DB_PATH = REPO_ROOT / "sakshi.db"
+from backend.trust.signing import is_intact, sign_fields
 
+DB = str(Path(__file__).resolve().parent.parent / "sakshi.db")  # ignored by git
 
-def get_db_path() -> Path:
-    env_path = os.environ.get("SAKSHI_DB")
-    return Path(env_path) if env_path else DEFAULT_DB_PATH
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS signed_statements
+    (pid TEXT, name TEXT, role TEXT, text TEXT, signature TEXT);
+CREATE TABLE IF NOT EXISTS claims (
+    id TEXT PRIMARY KEY, parcel_id TEXT NOT NULL, farmer_label TEXT NOT NULL,
+    created_at TEXT NOT NULL, packet_started_at TEXT, packet_done_at TEXT);
+CREATE TABLE IF NOT EXISTS attest_links (
+    token TEXT PRIMARY KEY, claim_id TEXT NOT NULL, role TEXT NOT NULL,
+    created_at TEXT NOT NULL, used_at TEXT);
+CREATE TABLE IF NOT EXISTS attestations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, claim_id TEXT NOT NULL, token TEXT,
+    payload_json TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS packets (
+    claim_id TEXT NOT NULL, version INTEGER NOT NULL, root_hex TEXT NOT NULL,
+    signature_hex TEXT NOT NULL, items_json TEXT NOT NULL, created_at TEXT NOT NULL,
+    supersedes INTEGER, PRIMARY KEY (claim_id, version));
+"""
 
-
-def get_data_dir() -> Path:
-    env_dir = os.environ.get("SAKSHI_DATA_DIR")
-    if env_dir:
-        return Path(env_dir)
-    real_dir = REPO_ROOT / "data"
-    if (real_dir / "parcels.geojson").is_file() and (real_dir / "parcels.geojson").stat().st_size > 0:
-        return real_dir
-    return REPO_ROOT / "data_fixture"
-
-
-def _utc_now() -> str:
-    return datetime.datetime.now(datetime.timezone.utc).isoformat()
-
-
-def get_conn() -> sqlite3.Connection:
-    conn = sqlite3.connect(str(get_db_path()))
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    return conn
+CLAIM_COLS = "id, parcel_id, farmer_label, created_at, packet_started_at, packet_done_at"
 
 
-def init_db() -> None:
-    """Create tables if missing and seed synthetic claim parcels when empty."""
-    db_path = get_db_path()
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    with get_conn() as conn:
-        conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS claims (
-                id TEXT PRIMARY KEY,
-                parcel_id TEXT NOT NULL,
-                claimant_label TEXT NOT NULL,
-                crop TEXT,
-                created_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS attest_links (
-                token TEXT PRIMARY KEY,
-                claim_id TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                used_at TEXT,
-                FOREIGN KEY (claim_id) REFERENCES claims(id)
-            );
-
-            CREATE TABLE IF NOT EXISTS attestations (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                claim_id TEXT NOT NULL,
-                token TEXT,
-                payload_json TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                FOREIGN KEY (claim_id) REFERENCES claims(id)
-            );
-            """
-        )
-        _seed_claims_if_empty(conn)
-        conn.commit()
+def _now():
+    return datetime.now(timezone.utc).isoformat()
 
 
-def _seed_claims_if_empty(conn: sqlite3.Connection) -> None:
-    count = conn.execute("SELECT COUNT(*) FROM claims").fetchone()[0]
-    if count > 0:
-        return
-    parcels_path = get_data_dir() / "parcels.geojson"
-    if not parcels_path.is_file() or parcels_path.stat().st_size == 0:
-        return
-    parcels = json.loads(parcels_path.read_text(encoding="utf-8"))
-    now = _utc_now()
-    for feat in parcels.get("features", []):
-        props = feat.get("properties", {})
-        if props.get("role") != "claim":
-            continue
-        pid = props.get("id")
-        if not pid:
-            continue
-        conn.execute(
-            """
-            INSERT OR IGNORE INTO claims (id, parcel_id, claimant_label, crop, created_at)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            (pid, pid, props.get("label", f"{pid} (SYNTHETIC)"), props.get("crop"), now),
-        )
+def connect():
+    con = sqlite3.connect(os.environ.get("SAKSHI_DB") or DB)
+    con.executescript(SCHEMA)
+    return con
 
 
-def list_claims() -> List[Dict[str, Any]]:
-    with get_conn() as conn:
-        rows = conn.execute("SELECT * FROM claims ORDER BY id").fetchall()
-        return [dict(r) for r in rows]
+def init_db():
+    connect().close()
 
 
-def get_claim(claim_id: str) -> Optional[Dict[str, Any]]:
-    with get_conn() as conn:
-        row = conn.execute("SELECT * FROM claims WHERE id = ?", (claim_id,)).fetchone()
-        return dict(row) if row else None
+def _query(sql, args=()):
+    con = connect()
+    rows = con.execute(sql, args).fetchall()
+    con.close()
+    return rows
 
 
-def create_attest_link(claim_id: str) -> Dict[str, Any]:
-    token = secrets.token_urlsafe(16)
-    created_at = _utc_now()
-    with get_conn() as conn:
-        conn.execute(
-            "INSERT INTO attest_links (token, claim_id, created_at, used_at) VALUES (?, ?, ?, NULL)",
-            (token, claim_id, created_at),
-        )
-        conn.commit()
+def _claim_dict(row):
+    """Turn a claims table row into an API dict with derived status."""
+    claim_id, parcel_id, farmer_label, created_at, started_at, done_at = row
     return {
-        "token": token,
-        "claim_id": claim_id,
+        "id": claim_id,
+        "parcel_id": parcel_id,
+        "farmer_label": farmer_label,
+        "status": "packet_done" if done_at else "draft",
         "created_at": created_at,
-        "used_at": None,
+        "packet_started_at": started_at,
+        "packet_done_at": done_at,
     }
 
 
-def get_attest_link(token: str) -> Optional[Dict[str, Any]]:
-    with get_conn() as conn:
-        row = conn.execute("SELECT * FROM attest_links WHERE token = ?", (token,)).fetchone()
-        return dict(row) if row else None
+def create_claim(parcel_id, farmer_label):
+    con = connect()
+    with con:
+        ids = [r[0] for r in con.execute("SELECT id FROM claims").fetchall()]
+        numbers = [int(i[4:]) for i in ids if i.startswith("CLM-") and i[4:].isdigit()]
+        claim_id = f"CLM-{max(numbers, default=0) + 1:04d}"
+        con.execute(
+            "INSERT INTO claims (id, parcel_id, farmer_label, created_at) VALUES (?, ?, ?, ?)",
+            (claim_id, parcel_id, farmer_label, _now()),
+        )
+    con.close()
+    return get_claim(claim_id)
 
 
-def add_attestation(
-    claim_id: str,
-    token: Optional[str],
-    payload: Dict[str, Any],
-) -> Dict[str, Any]:
-    created_at = _utc_now()
-    payload_json = json.dumps(payload)
-    with get_conn() as conn:
-        cur = conn.execute(
-            """
-            INSERT INTO attestations (claim_id, token, payload_json, created_at)
-            VALUES (?, ?, ?, ?)
-            """,
-            (claim_id, token, payload_json, created_at),
+def list_claims():
+    return [_claim_dict(r) for r in _query(f"SELECT {CLAIM_COLS} FROM claims ORDER BY id")]
+
+
+def get_claim(claim_id):
+    rows = _query(f"SELECT {CLAIM_COLS} FROM claims WHERE id = ?", (claim_id,))
+    return _claim_dict(rows[0]) if rows else None
+
+
+def create_attest_link(claim_id, role="neighbour"):
+    token = secrets.token_urlsafe(16)
+    created_at = _now()
+    con = connect()
+    with con:
+        con.execute(
+            "INSERT INTO attest_links (token, claim_id, role, created_at) VALUES (?, ?, ?, ?)",
+            (token, claim_id, role, created_at),
+        )
+    con.close()
+    return {"token": token, "claim_id": claim_id, "created_at": created_at, "used_at": None}
+
+
+def get_attest_link(token):
+    rows = _query(
+        "SELECT token, claim_id, role, created_at, used_at FROM attest_links WHERE token = ?",
+        (token,),
+    )
+    if not rows:
+        return None
+    return dict(zip(("token", "claim_id", "role", "created_at", "used_at"), rows[0]))
+
+
+def add_attestation(claim_id, token, payload):
+    created_at = _now()
+    con = connect()
+    with con:
+        cur = con.execute(
+            "INSERT INTO attestations (claim_id, token, payload_json, created_at) "
+            "VALUES (?, ?, ?, ?)",
+            (claim_id, token, json.dumps(payload), created_at),
         )
         if token is not None:
-            conn.execute(
-                "UPDATE attest_links SET used_at = ? WHERE token = ?",
-                (created_at, token),
-            )
-        conn.commit()
-        att_id = cur.lastrowid
-    return {
-        "id": att_id,
-        "claim_id": claim_id,
-        "token": token,
-        "payload": payload,
-        "created_at": created_at,
-    }
+            con.execute("UPDATE attest_links SET used_at = ? WHERE token = ?", (created_at, token))
+    con.close()
+    return {"id": cur.lastrowid, "claim_id": claim_id, "token": token,
+            "payload": payload, "created_at": created_at}
 
 
-def list_attestations(claim_id: str) -> List[Dict[str, Any]]:
-    with get_conn() as conn:
-        rows = conn.execute(
-            "SELECT * FROM attestations WHERE claim_id = ? ORDER BY id",
-            (claim_id,),
-        ).fetchall()
-    result: List[Dict[str, Any]] = []
-    for row in rows:
-        result.append({
-            "id": row["id"],
-            "claim_id": row["claim_id"],
-            "token": row["token"],
-            "payload": json.loads(row["payload_json"]),
-            "created_at": row["created_at"],
-        })
-    return result
+def get_attestations(claim_id):
+    rows = _query(
+        "SELECT id, claim_id, payload_json, created_at FROM attestations "
+        "WHERE claim_id = ? ORDER BY id",
+        (claim_id,),
+    )
+    return [
+        {"id": i, "claim_id": c, "payload": json.loads(p), "created_at": t}
+        for i, c, p, t in rows
+    ]
+
+
+list_attestations = get_attestations
+
+
+def get_packets(claim_id):
+    rows = _query(
+        "SELECT version, root_hex, signature_hex, created_at, supersedes "
+        "FROM packets WHERE claim_id = ? ORDER BY version",
+        (claim_id,),
+    )
+    keys = ("version", "root_hex", "signature_hex", "created_at", "supersedes")
+    return [dict(zip(keys, r)) for r in rows]
+
+
+def save_packet(claim_id, root_hex, signature_hex, items_json, created_at):
+    """Append a new packet version; never overwrite an existing version."""
+    con = connect()
+    with con:
+        prev = con.execute(
+            "SELECT MAX(version) FROM packets WHERE claim_id = ?", (claim_id,)
+        ).fetchone()[0]
+        version = 1 if prev is None else prev + 1
+        con.execute(
+            "INSERT INTO packets (claim_id, version, root_hex, signature_hex, items_json, "
+            "created_at, supersedes) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (claim_id, version, root_hex, signature_hex, items_json, created_at, prev),
+        )
+        con.execute(
+            "UPDATE claims SET packet_started_at = COALESCE(packet_started_at, ?), "
+            "packet_done_at = ? WHERE id = ?",
+            (created_at, created_at, claim_id),
+        )
+    con.close()
+    return {"claim_id": claim_id, "version": version, "root_hex": root_hex,
+            "signature_hex": signature_hex, "created_at": created_at, "supersedes": prev}
+
+
+def get_packet(claim_id, version):
+    """Fetch one packet version including its stored evidence items."""
+    rows = _query(
+        "SELECT claim_id, version, root_hex, signature_hex, items_json, created_at, supersedes "
+        "FROM packets WHERE claim_id = ? AND version = ?",
+        (claim_id, version),
+    )
+    if not rows:
+        return None
+    keys = ("claim_id", "version", "root_hex", "signature_hex", "items", "created_at", "supersedes")
+    packet = dict(zip(keys, rows[0]))
+    packet["items"] = json.loads(packet["items"])
+    return packet
+
+
+def update_packet_items(claim_id, version, items):
+    """Dev-only helper used by the tamper demo to edit stored items_json."""
+    con = connect()
+    with con:
+        con.execute(
+            "UPDATE packets SET items_json = ? WHERE claim_id = ? AND version = ?",
+            (json.dumps(items), claim_id, version),
+        )
+    con.close()
+
+
+def add_statement(pid, name, role, text):
+    con = connect()
+    with con:
+        con.execute(
+            "INSERT INTO signed_statements VALUES (?, ?, ?, ?, ?)",
+            (pid, name, role, text, sign_fields([pid, name, role, text])),
+        )
+    con.close()
+
+
+def get_statements(pid):
+    rows = _query(
+        "SELECT name, role, text, signature FROM signed_statements WHERE pid = ?", (pid,)
+    )
+    return [
+        {"name": n, "role": r, "text": t, "intact": is_intact([pid, n, r, t], s)}
+        for n, r, t, s in rows
+    ]
