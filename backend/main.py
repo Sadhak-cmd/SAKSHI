@@ -4,32 +4,108 @@ from typing import Literal
 
 import pandas as pd
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from backend.analysis_stub import analyse_parcel
-from backend.db import add_statement, get_statements
-from backend.scoring import checklist, next_evidence
+from backend.db import (
+    add_statement,
+    create_claim,
+    get_attestations,
+    get_claim,
+    get_packets,
+    get_statements,
+    list_claims,
+)
+from backend.scoring import (
+    build_analysis_context,
+    checklist,
+    evaluate_checklist,
+    next_evidence,
+    plan_gaps,
+)
 
 app = FastAPI()
 DATA = os.environ.get("SAKSHI_DATA", "data_fixture")
 
 
-def load_parcels():
+def load_geojson():
     with open(f"{DATA}/parcels.geojson") as f:
-        return json.load(f)["features"]
+        return json.load(f)
+
+
+def load_parcels():
+    return load_geojson()["features"]
+
+
+def get_claim_parcel(pid: str):
+    """Return the GeoJSON feature for a claim parcel, or raise 404."""
+    for feature in load_parcels():
+        props = feature["properties"]
+        if props["id"] == pid and props["role"] == "claim":
+            return feature
+    raise HTTPException(status_code=404, detail="Unknown claim parcel")
 
 
 def require_claim_parcel(pid: str):
     """Only claim parcels may be queried or attested; others return 404."""
-    claim_ids = {
-        p["properties"]["id"]
-        for p in load_parcels()
-        if p["properties"]["role"] == "claim"
+    get_claim_parcel(pid)
+
+
+class ClaimCreate(BaseModel):
+    parcel_id: str
+
+
+@app.post("/api/claims")
+def api_create_claim(body: ClaimCreate):
+    feature = get_claim_parcel(body.parcel_id)
+    return create_claim(body.parcel_id, feature["properties"]["label"])
+
+
+@app.get("/api/claims")
+def api_list_claims():
+    return list_claims()
+
+
+@app.get("/api/claims/{claim_id}")
+def api_get_claim(claim_id: str):
+    claim = get_claim(claim_id)
+    if not claim:
+        raise HTTPException(status_code=404, detail="Claim not found")
+    parcel = get_claim_parcel(claim["parcel_id"])
+    with open(f"{DATA}/event.json") as f:
+        event = json.load(f)
+    analysis = build_analysis_context(claim["parcel_id"], DATA)
+    attestations = get_attestations(claim_id)
+    checklist_result = evaluate_checklist(analysis, attestations, claim)
+    gap_planner = plan_gaps(checklist_result)
+    packets = get_packets(claim_id)
+    return {
+        "claim": claim,
+        "parcel": parcel,
+        "event": event,
+        "analysis": analysis,
+        "attestations": attestations,
+        "checklist": checklist_result,
+        "gap_planner": gap_planner,
+        "packets": packets,
     }
-    if pid not in claim_ids:
-        raise HTTPException(status_code=404, detail="Unknown claim parcel")
+
+
+@app.get("/api/map")
+def api_map():
+    geojson = load_geojson()
+    with open(f"{DATA}/event.json") as f:
+        event = json.load(f)
+    return {
+        "parcels": geojson,
+        "bounds": event["bounds"],
+        "images": {
+            "before": "/data-images/before.png",
+            "after": "/data-images/after.png",
+            "flood": "/data-images/flood.png",
+        },
+    }
 
 
 @app.get("/parcels")
@@ -56,11 +132,6 @@ def parcel_next(pid: str):
     return next_evidence(pid, DATA)
 
 
-@app.get("/")
-def home():
-    return FileResponse("frontend/index.html")
-
-
 class Statement(BaseModel):
     name: str
     role: Literal["Neighbour", "Village official"]
@@ -80,9 +151,6 @@ def new_statement(pid: str, s: Statement):
     return {"saved": True}
 
 
-app.mount("/images", StaticFiles(directory=f"{DATA}/images"), name="images")
-
-
 @app.get("/parcels/{pid}/ndvi")
 def parcel_ndvi(pid: str):
     require_claim_parcel(pid)
@@ -95,5 +163,10 @@ def parcel_ndvi(pid: str):
 
 @app.get("/fields")
 def fields():
-    with open(f"{DATA}/parcels.geojson") as f:
-        return json.load(f)
+    return load_geojson()
+
+
+app.mount("/images", StaticFiles(directory=f"{DATA}/images"), name="images")
+app.mount("/data-images", StaticFiles(directory=f"{DATA}/images"), name="data-images")
+# Mount frontend last so it never shadows API routes.
+app.mount("/", StaticFiles(directory="frontend", html=True), name="frontend")

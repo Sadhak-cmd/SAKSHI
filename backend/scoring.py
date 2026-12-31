@@ -4,6 +4,7 @@ from datetime import date, timedelta
 import pandas as pd
 
 import config
+from backend.analysis_stub import analyse_parcel
 from backend.db import get_statements
 
 
@@ -68,3 +69,246 @@ def next_evidence(pid, data):
     """Gaps in the checklist, with the easiest one to fill first."""
     gaps = {i["item"] for i in checklist(pid, data) if i["status"] != "present"}
     return [{"gap": name, "action": action} for name, action in NEXT_STEPS if name in gaps]
+
+
+# --- Part 6: 10-item checklist and gap planner ---
+
+
+def _overlaps_harvest(flood, post_start, post_end, harvest_mmdd):
+    """Check whether the post-flood window overlaps the harvest window."""
+    h_start = date.fromisoformat(f"{flood.year}-{harvest_mmdd[0]}")
+    h_end = date.fromisoformat(f"{flood.year}-{harvest_mmdd[1]}")
+    if h_end < h_start:
+        # Handle harvest windows spanning New Year.
+        return post_end >= h_start or post_start <= h_end
+    return post_start <= h_end and post_end >= h_start
+
+
+def build_analysis_context(pid, data):
+    """Combine stub analyse_parcel output with data values needed by the 10-item checklist."""
+    analysis = dict(analyse_parcel(pid, data))
+    with open(f"{data}/event.json") as f:
+        event = json.load(f)
+    flood = date.fromisoformat(event["flood_date"])
+    stats = pd.read_csv(f"{data}/flood_stats.csv").set_index("pid").loc[pid]
+    ndvi = pd.read_csv(f"{data}/ndvi_timeseries.csv", parse_dates=["date"])
+
+    pre_start, pre_end = (pd.Timestamp(flood + timedelta(days=d)) for d in config.PRE_WINDOW_DAYS)
+    before = ndvi[(ndvi.pid == pid) & ndvi.date.between(pre_start, pre_end)].ndvi
+    post_start, post_end = (flood + timedelta(days=d) for d in config.POST_WINDOW_DAYS)
+
+    analysis["pre_ndvi"] = None if before.empty else float(before.median())
+    analysis["flooded_fraction"] = float(stats.flooded_fraction)
+    analysis["area_ha"] = float(stats.area_ha)
+    analysis["in_harvest_window"] = _overlaps_harvest(
+        flood, post_start, post_end, event["harvest_window_mmdd"]
+    )
+    analysis["pre_D"] = None
+    analysis["flood_date"] = event["flood_date"]
+    return analysis
+
+
+def _check_row(item_id, label, status, reason):
+    return {"id": item_id, "label": label, "status": status, "reason": reason}
+
+
+def _attestation_payload(record):
+    """Support both DB records ({payload: ...}) and raw payload dicts."""
+    return record["payload"] if "payload" in record else record
+
+
+def evaluate_checklist(analysis, attestations=None, claim=None):
+    """Build the 10-row rule-based checklist and plain-language summary line."""
+    attestations = attestations or []
+    payloads = [_attestation_payload(a) for a in attestations]
+    items = []
+
+    # 1. Crop present before flood
+    pre_ndvi = analysis.get("pre_ndvi")
+    if pre_ndvi is None:
+        items.append(_check_row(1, "Crop present before flood", "missing", "No clear satellite image before the flood"))
+    elif pre_ndvi >= config.PRESENT_NDVI:
+        items.append(_check_row(1, "Crop present before flood", "present", f"Pre-flood median NDVI was {pre_ndvi:.2f}"))
+    else:
+        items.append(_check_row(1, "Crop present before flood", "missing", f"Pre-flood median NDVI was {pre_ndvi:.2f}, below threshold {config.PRESENT_NDVI:.2f}"))
+
+    # 2. Parcel inundated
+    flooded_fraction = analysis["flooded_fraction"]
+    if flooded_fraction >= config.FLOOD_FRAC:
+        items.append(_check_row(2, "Parcel inundated", "present", f"Radar shows flooded fraction {flooded_fraction:.2f}"))
+    else:
+        items.append(_check_row(2, "Parcel inundated", "missing", f"Radar shows flooded fraction {flooded_fraction:.2f}, below threshold {config.FLOOD_FRAC:.2f}"))
+
+    # 3. Vegetation loss beyond controls
+    signal = analysis["signal"]
+    if signal == "supports_flood_loss":
+        items.append(_check_row(3, "Vegetation loss beyond controls", "present", "Post-flood drop exceeded nearby controls"))
+    elif signal == "seasonal_pattern":
+        items.append(_check_row(3, "Vegetation loss beyond controls", "missing", "Drop matches controls or parcel was not inundated"))
+    elif signal == "low_confidence":
+        items.append(_check_row(3, "Vegetation loss beyond controls", "uncertain", "Low confidence in satellite damage signal"))
+    else:
+        items.append(_check_row(3, "Vegetation loss beyond controls", "uncertain", "Satellite damage signal is inconclusive"))
+
+    # 4. Timing consistent
+    pre_d = analysis.get("pre_D")
+    if analysis.get("in_harvest_window"):
+        items.append(_check_row(4, "Timing consistent", "uncertain", "Post-flood window overlaps the local harvest window"))
+    elif pre_d is None:
+        items.append(_check_row(4, "Timing consistent", "uncertain", "Pre-flood control difference is not available yet from stub analysis"))
+    elif abs(pre_d) <= config.TIMING_TOL:
+        items.append(_check_row(4, "Timing consistent", "present", f"Pre-flood difference ({pre_d:+.2f}) is within +/- {config.TIMING_TOL:.2f}"))
+    else:
+        items.append(_check_row(4, "Timing consistent", "uncertain", f"Pre-flood difference ({pre_d:+.2f}) is outside +/- {config.TIMING_TOL:.2f}"))
+
+    # 5. Parcel identity matched (geotag collected in Part 7)
+    items.append(_check_row(5, "Parcel identity matched", "missing", "No claimed geotag recorded yet"))
+
+    # 6. Cultivator attested (structured answer collected in Part 7)
+    cultivator_yes = sum(
+        1 for p in payloads if (p.get("answers") or {}).get("cultivated_by_claimant") is True
+    )
+    if cultivator_yes:
+        items.append(_check_row(6, "Cultivator attested", "present", f"{cultivator_yes} attestation(s) confirm the claimant cultivated the plot"))
+    else:
+        items.append(_check_row(6, "Cultivator attested", "missing", "No attestation confirms who cultivated the plot yet"))
+
+    # 7. At least 2 independent attestations (household + device ids collected in Part 7)
+    with_ids = [
+        p for p in payloads
+        if (p.get("respondent") or {}).get("household_id") and p.get("device_id")
+    ]
+    households = {(p.get("respondent") or {}).get("household_id") for p in with_ids}
+    devices = {p.get("device_id") for p in with_ids}
+    if len(households) >= 2 and len(devices) >= 2:
+        items.append(_check_row(7, "At least 2 independent attestations", "present", f"{min(len(households), len(devices))} attestations from different households and devices"))
+    elif with_ids:
+        items.append(_check_row(7, "At least 2 independent attestations", "uncertain", "Only 1 independent attestation recorded so far"))
+    else:
+        items.append(_check_row(7, "At least 2 independent attestations", "missing", "No independent attestations with household and device IDs yet"))
+
+    # 8. Official countersignature (official key and signature collected in Part 7)
+    items.append(_check_row(8, "Official countersignature", "missing", "No verified official countersignature recorded yet"))
+
+    # 9. Enough pure pixels
+    pure_pixels = int(analysis["pure_pixels"])
+    if pure_pixels >= config.MIN_PURE_PIXELS:
+        items.append(_check_row(9, "Enough pure pixels", "present", f"{pure_pixels} uncontaminated pixels"))
+    else:
+        items.append(_check_row(9, "Enough pure pixels", "uncertain", f"only {pure_pixels} uncontaminated pixels"))
+
+    # 10. No conflicting evidence
+    radar_flooded = flooded_fraction >= config.FLOOD_FRAC
+    conflict = next(
+        (
+            (p.get("answers") or {}).get("flooded")
+            for p in payloads
+            if isinstance((p.get("answers") or {}).get("flooded"), bool)
+            and (p.get("answers") or {}).get("flooded") != radar_flooded
+        ),
+        None,
+    )
+    if conflict is None:
+        items.append(_check_row(10, "No conflicting evidence", "present", "No attestation contradicts the radar flood result"))
+    else:
+        said = "flooded" if conflict else "not flooded"
+        radar = "flooded" if radar_flooded else "not flooded"
+        items.append(_check_row(10, "No conflicting evidence", "uncertain", f"neighbour says {said} but radar shows {radar}, send to human review"))
+
+    present = sum(1 for row in items if row["status"] == "present")
+    uncertain = sum(1 for row in items if row["status"] == "uncertain")
+    missing = sum(1 for row in items if row["status"] == "missing")
+    summary = f"{present} of {len(items)} present, {uncertain} uncertain, {missing} missing"
+    return {"summary": summary, "items": items}
+
+
+# Guide step 6.3 action table. Ranked by (open items helped / minutes).
+GAP_ACTIONS = [
+    {
+        "item_id": 8,
+        "action": "Get the village official's countersignature (one phone call)",
+        "minutes": 5,
+        "also_helps": [6],
+    },
+    {
+        "item_id": 7,
+        "action": "Record one more neighbour from a different household",
+        "minutes": 15,
+        "also_helps": [6],
+    },
+    {
+        "item_id": 6,
+        "action": "Record a neighbour who confirms who cultivated the plot",
+        "minutes": 15,
+        "also_helps": [7],
+    },
+    {
+        "item_id": 5,
+        "action": "Record the farmer's location at the plot",
+        "minutes": 10,
+        "also_helps": [],
+    },
+    {
+        "item_id": 9,
+        "action": "Collect field photos of the plot",
+        "minutes": 60,
+        "also_helps": [3],
+    },
+    {
+        "item_id": 4,
+        "action": "Get the local harvest calendar from the agriculture office",
+        "minutes": 30,
+        "also_helps": [],
+    },
+    {
+        "item_id": 10,
+        "action": "Officer reviews the conflicting statements",
+        "minutes": 20,
+        "also_helps": [],
+    },
+]
+
+
+def plan_gaps(checklist_result):
+    """Rank evidence actions for missing/uncertain rows by items helped per minute."""
+    rows = checklist_result["items"] if isinstance(checklist_result, dict) else checklist_result
+    labels = {row["id"]: row["label"] for row in rows}
+    open_ids = {row["id"] for row in rows if row["status"] != "present"}
+
+    candidates = []
+    for entry in GAP_ACTIONS:
+        if entry["item_id"] not in open_ids:
+            continue
+        helped = [entry["item_id"]] + [h for h in entry["also_helps"] if h in open_ids]
+        names = ", ".join(f"#{i} {labels[i]}" for i in helped)
+        why = f"Helps {len(helped)} open item(s) ({names}) in about {entry['minutes']} min"
+        candidates.append(
+            {
+                "item_id": entry["item_id"],
+                "action": entry["action"],
+                "minutes": entry["minutes"],
+                "why": why,
+                "ratio": len(helped) / entry["minutes"],
+            }
+        )
+
+    if not candidates:
+        return {
+            "next_action": "No further evidence needed.",
+            "minutes": 0,
+            "why": "All actionable checklist items are present.",
+            "alternatives": [],
+        }
+
+    candidates.sort(key=lambda c: (-c["ratio"], c["minutes"], c["item_id"]))
+    top = candidates[0]
+    alternatives = [
+        {"action": c["action"], "minutes": c["minutes"], "why": c["why"]}
+        for c in candidates[1:]
+    ]
+    return {
+        "next_action": top["action"],
+        "minutes": top["minutes"],
+        "why": top["why"],
+        "alternatives": alternatives,
+    }
