@@ -270,28 +270,41 @@ def make_pdf(claim_id: str, version: int | None = None) -> bytes:
     pdf.drawString(margin, y, f"Checklist summary: {summary}")
     y -= 16
 
-    # 10-row checklist table
+    # 10-row checklist table (wrap both label and reason inside their columns)
+    col_id = margin
+    col_label = margin + 18
+    col_status = margin + 188
+    col_reason = margin + 246
+    label_width = col_status - col_label - 8
+    reason_width = width - margin - col_reason
+
     pdf.setFont("Helvetica-Bold", 8.5)
-    pdf.drawString(margin, y, "#")
-    pdf.drawString(margin + 18, y, "Checklist item")
-    pdf.drawString(margin + 195, y, "Status")
-    pdf.drawString(margin + 250, y, "Reason")
+    pdf.drawString(col_id, y, "#")
+    pdf.drawString(col_label, y, "Checklist item")
+    pdf.drawString(col_status, y, "Status")
+    pdf.drawString(col_reason, y, "Reason")
     y -= 5
     pdf.line(margin, y, width - margin, y)
     y -= 12
 
+    row_font = "Helvetica"
+    row_font_size = 8
+    row_leading = 10
     for row in checklist_items:
-        pdf.setFont("Helvetica", 8)
-        pdf.drawString(margin, y, str(row["id"]))
-        pdf.drawString(margin + 18, y, row["label"][:34])
-        pdf.drawString(margin + 195, y, row["status"].upper())
-        reason_lines = simpleSplit(row["reason"], "Helvetica", 8, width - margin - (margin + 250))
-        pdf.drawString(margin + 250, y, reason_lines[0] if reason_lines else "")
-        y -= 11
-        for extra in reason_lines[1:2]:
-            pdf.drawString(margin + 250, y, extra)
-            y -= 10
-        y -= 3
+        pdf.setFont(row_font, row_font_size)
+        label_lines = simpleSplit(row["label"], row_font, row_font_size, label_width) or [""]
+        reason_lines = simpleSplit(row["reason"], row_font, row_font_size, reason_width) or [""]
+        line_count = max(len(label_lines), len(reason_lines))
+
+        pdf.drawString(col_id, y, str(row["id"]))
+        pdf.drawString(col_status, y, row["status"].upper())
+        for idx in range(line_count):
+            line_y = y - idx * row_leading
+            if idx < len(label_lines):
+                pdf.drawString(col_label, line_y, label_lines[idx])
+            if idx < len(reason_lines):
+                pdf.drawString(col_reason, line_y, reason_lines[idx])
+        y -= line_count * row_leading + 4
 
     y -= 8
     pdf.line(margin, y, width - margin, y)
@@ -333,9 +346,10 @@ def make_pdf(claim_id: str, version: int | None = None) -> bytes:
     for line in group_lines:
         y = _draw_wrapped(pdf, f"- {line}", margin, y, usable, font_size=8, leading=10)
 
-    # QR code and signature metadata near bottom
+    # QR code and signature metadata directly after evidence sources
+    y -= 14
     qr_size = 92  # ~3.2 cm for reliable phone scanning
-    qr_y = 66
+    qr_y = y - qr_size
     pdf.drawImage(_qr_image_reader(verify_url), margin, qr_y, width=qr_size, height=qr_size)
 
     meta_x = margin + qr_size + 16
@@ -351,12 +365,13 @@ def make_pdf(claim_id: str, version: int | None = None) -> bytes:
     meta_y -= 12
     pdf.drawString(meta_x, meta_y, "Signature note: demo key, synthetic official")
     meta_y -= 12
-    _draw_wrapped(pdf, f"Scan QR: {verify_url}", meta_x, meta_y, width - margin - meta_x, font_size=8, leading=10)
+    meta_y = _draw_wrapped(pdf, f"Scan QR: {verify_url}", meta_x, meta_y, width - margin - meta_x, font_size=8, leading=10)
 
-    # Closing disclaimer line
+    # Closing disclaimer line directly after QR and metadata
+    footer_y = min(qr_y, meta_y) - 16
     pdf.setFont("Helvetica-Oblique", 8)
-    pdf.line(margin, 50, width - margin, 50)
-    _draw_wrapped(pdf, CLOSING_LINE, margin, 38, usable, font_name="Helvetica-Oblique", font_size=8, leading=10)
+    pdf.line(margin, footer_y, width - margin, footer_y)
+    _draw_wrapped(pdf, CLOSING_LINE, margin, footer_y - 12, usable, font_name="Helvetica-Oblique", font_size=8, leading=10)
 
     pdf.showPage()
     pdf.save()

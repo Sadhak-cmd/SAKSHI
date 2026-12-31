@@ -96,7 +96,7 @@ def test_packet_verify_versioning_and_tamper(client):
 def test_pdf_is_single_page_and_shows_stub_and_qr_url(client):
     claim = client.post("/api/claims", json={"parcel_id": "P1"}).json()
     cid = claim["id"]
-    client.post(f"/api/claims/{cid}/packet")
+    pkt = client.post(f"/api/claims/{cid}/packet").json()
 
     resp = client.get(f"/api/claims/{cid}/packet.pdf?version=1")
     assert resp.status_code == 200
@@ -104,12 +104,49 @@ def test_pdf_is_single_page_and_shows_stub_and_qr_url(client):
     pdf_bytes = resp.content
     assert pdf_bytes.startswith(b"%PDF")
     assert len(re.findall(rb"/Type\s*/Page\b", pdf_bytes)) == 1
+    assert b"/Subtype /Image" in pdf_bytes  # QR code image embedded
 
     text = _extract_pdf_text(pdf_bytes)
     assert "SYNTHETIC DEMO" in text
     assert "STUB" in text
+    assert "At least 2 independent attestations" in text
+    assert "Packet version: v1" in text
+    assert pkt["root_hex"][:16] in text
     assert "demo key, synthetic official" in text
     assert f"verify.html?claim={cid}&version=1" in text
+    assert "This packet is decision support." in text
+    assert "The authorised officer decides." in text
+
+
+def test_pdf_wraps_long_label_and_reason_without_truncation(client):
+    claim = client.post("/api/claims", json={"parcel_id": "P1"}).json()
+    cid = claim["id"]
+    client.post(f"/api/claims/{cid}/packet")
+
+    stored = db.get_packet(cid, 1)
+    long_label_tail = "LONG_LABEL_END"
+    long_reason_tail = "LONG_REASON_END"
+    for item in stored["items"]:
+        if item["id"] == "checklist_7":
+            item["data"]["label"] = (
+                "At least 2 independent attestations from separate households "
+                f"and devices verified {long_label_tail}"
+            )
+            item["data"]["reason"] = (
+                "First sentence explaining why evidence is missing. "
+                "Second sentence with extra detail about household IDs and device IDs. "
+                f"Third sentence that must still wrap cleanly onto another line {long_reason_tail}"
+            )
+    db.update_packet_items(cid, 1, stored["items"])
+
+    resp = client.get(f"/api/claims/{cid}/packet.pdf?version=1")
+    assert resp.status_code == 200
+    pdf_bytes = resp.content
+    assert len(re.findall(rb"/Type\s*/Page\b", pdf_bytes)) == 1
+
+    text = _extract_pdf_text(pdf_bytes)
+    assert long_label_tail in text
+    assert long_reason_tail in text
 
 
 def test_packet_negative_cases(client):
