@@ -4,6 +4,7 @@ from typing import Literal
 
 import pandas as pd
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -17,6 +18,7 @@ from backend.db import (
     get_statements,
     list_claims,
 )
+from backend.packet import create_packet, make_pdf, tamper_packet, verify_packet
 from backend.scoring import (
     build_analysis_context,
     checklist,
@@ -90,6 +92,50 @@ def api_get_claim(claim_id: str):
         "gap_planner": gap_planner,
         "packets": packets,
     }
+
+
+@app.post("/api/claims/{claim_id}/packet")
+def api_create_packet(claim_id: str):
+    claim = get_claim(claim_id)
+    if not claim:
+        raise HTTPException(status_code=404, detail="Claim not found")
+    parcel = get_claim_parcel(claim["parcel_id"])
+    with open(f"{DATA}/event.json") as f:
+        event = json.load(f)
+    analysis = build_analysis_context(claim["parcel_id"], DATA)
+    attestations = get_attestations(claim_id)
+    checklist_result = evaluate_checklist(analysis, attestations, claim)
+    return create_packet(claim, parcel, event, analysis, attestations, checklist_result, DATA)
+
+
+@app.get("/api/verify/{claim_id}/{version}")
+def api_verify_packet(claim_id: str, version: int):
+    result = verify_packet(claim_id, version)
+    if not result:
+        raise HTTPException(status_code=404, detail="Packet not found")
+    return result
+
+
+@app.post("/api/dev/tamper/{claim_id}")
+def api_dev_tamper(claim_id: str, version: int = 1):
+    result = tamper_packet(claim_id, version)
+    if not result:
+        raise HTTPException(status_code=404, detail="Packet not found")
+    return result
+
+
+@app.get("/api/claims/{claim_id}/packet.pdf")
+def api_packet_pdf(claim_id: str, version: int | None = None):
+    try:
+        pdf_bytes = make_pdf(claim_id, version)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    ver_label = version if version is not None else "latest"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="{claim_id}-v{ver_label}.pdf"'},
+    )
 
 
 @app.get("/api/map")
