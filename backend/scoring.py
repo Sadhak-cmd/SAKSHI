@@ -84,6 +84,88 @@ def _overlaps_harvest(flood, post_start, post_end, harvest_mmdd):
     return post_start <= h_end and post_end >= h_start
 
 
+# Guide Step 9.2 chart series windows (cannot edit config.py on this branch).
+EXPECTED_DOY_WINDOW = 15   # earlier years within +/- 15 days of same day of year
+CONTROL_NEAREST_DAYS = 2   # nearest control observation within 2 days
+
+
+def _doy_distance(doy_a, doy_b):
+    diff = abs(int(doy_a) - int(doy_b))
+    return min(diff, 365 - diff)
+
+
+def build_series(pid, data, ndvi_df=None, flood=None):
+    """Build aligned event-year NDVI series for Chart.js (Guide Step 9.2)."""
+    if flood is None:
+        with open(f"{data}/event.json") as f:
+            flood = date.fromisoformat(json.load(f)["flood_date"])
+    if ndvi_df is None:
+        ndvi_df = pd.read_csv(f"{data}/ndvi_timeseries.csv", parse_dates=["date"])
+
+    with open(f"{data}/parcels.geojson") as f:
+        features = json.load(f)["features"]
+    control_ids = [
+        feat["properties"]["id"]
+        for feat in features
+        if feat["properties"]["role"] == "control" and feat["properties"]["id"] != pid
+    ]
+
+    parcel_df = ndvi_df[ndvi_df.pid == pid].sort_values("date")
+    event_rows = parcel_df[parcel_df.date.dt.year == flood.year]
+    prior_rows = parcel_df[
+        (parcel_df.date.dt.year < flood.year)
+        & (parcel_df.date.dt.year >= flood.year - config.YEARS_BACK)
+    ]
+    prior_doys = prior_rows.date.dt.day_of_year.to_numpy()
+    prior_vals = prior_rows.ndvi.to_numpy()
+
+    ctrl_dfs = [
+        ndvi_df[ndvi_df.pid == cid].sort_values("date")
+        for cid in control_ids
+    ]
+
+    dates, parcel_vals, expected_vals, controls_vals = [], [], [], []
+    for _, row in event_rows.iterrows():
+        dt = row["date"]
+        doy = dt.day_of_year
+        dates.append(dt.strftime("%Y-%m-%d"))
+        val = row["ndvi"]
+        parcel_vals.append(None if pd.isna(val) else round(float(val), 4))
+
+        # Expected: median NDVI of same parcel in earlier years within +/- 15 DOY.
+        matched = [
+            float(v)
+            for d, v in zip(prior_doys, prior_vals)
+            if not pd.isna(v) and _doy_distance(d, doy) <= EXPECTED_DOY_WINDOW
+        ]
+        expected_vals.append(
+            None if not matched else round(float(pd.Series(matched).median()), 4)
+        )
+
+        # Controls median: nearest observation within 2 days for each control parcel.
+        c_matches = []
+        for cdf in ctrl_dfs:
+            if cdf.empty:
+                continue
+            deltas = (cdf["date"] - dt).abs()
+            nearest_idx = deltas.idxmin()
+            if deltas.loc[nearest_idx] <= pd.Timedelta(days=CONTROL_NEAREST_DAYS):
+                cv = cdf.loc[nearest_idx, "ndvi"]
+                if not pd.isna(cv):
+                    c_matches.append(float(cv))
+        controls_vals.append(
+            None if not c_matches else round(float(pd.Series(c_matches).median()), 4)
+        )
+
+    return {
+        "dates": dates,
+        "parcel": parcel_vals,
+        "expected": expected_vals,
+        "controls_median": controls_vals,
+        "flood_date": flood.isoformat(),
+    }
+
+
 def build_analysis_context(pid, data):
     """Combine stub analyse_parcel output with data values needed by the 10-item checklist."""
     analysis = dict(analyse_parcel(pid, data))
@@ -105,6 +187,7 @@ def build_analysis_context(pid, data):
     )
     analysis["pre_D"] = None
     analysis["flood_date"] = event["flood_date"]
+    analysis["series"] = build_series(pid, data, ndvi, flood)
     return analysis
 
 

@@ -141,6 +141,10 @@ def api_packet_pdf(claim_id: str, version: int | None = None):
 @app.get("/api/map")
 def api_map():
     geojson = load_geojson()
+    for feature in geojson["features"]:
+        props = feature["properties"]
+        if props["role"] == "claim":
+            props["signal"] = analyse_parcel(props["id"], DATA)["signal"]
     with open(f"{DATA}/event.json") as f:
         event = json.load(f)
     return {
