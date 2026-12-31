@@ -11,7 +11,7 @@ from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from backend.analysis_stub import analyse_parcel
+from backend.analysis.damage import analyse_parcel
 from backend.db import (
     add_attestation,
     add_statement,

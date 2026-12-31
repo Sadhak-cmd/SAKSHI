@@ -4,7 +4,7 @@ from datetime import date, timedelta
 import pandas as pd
 
 import config
-from backend.analysis_stub import analyse_parcel
+from backend.analysis.damage import analyse_parcel
 from backend.db import get_statements
 
 
@@ -185,7 +185,6 @@ def build_analysis_context(pid, data):
     analysis["in_harvest_window"] = _overlaps_harvest(
         flood, post_start, post_end, event["harvest_window_mmdd"]
     )
-    analysis["pre_D"] = None
     analysis["flood_date"] = event["flood_date"]
     analysis["series"] = build_series(pid, data, ndvi, flood)
     return analysis

@@ -163,7 +163,7 @@ def _classify_signal(
 
     if strong_drop and inundated and timing_ok:
         reasons.append(
-            f"Post-flood NDVI difference is strongly negative (D={D:.2f}, 95% CI [{ci_low:.2f}, {ci_high:.2f}])."
+            f"Post-flood NDVI difference is strongly negative (D={D:.2f}, CI [{ci_low:.2f}, {ci_high:.2f}])."
         )
         reasons.append(
             f"Flooded fraction ({flooded_fraction:.2f}) is at or above {config.FLOOD_FRAC:.2f}."
@@ -263,4 +263,5 @@ def analyse_parcel(pid: str, data_dir: str = "data") -> Dict[str, Any]:
     """Run analyse_claim and tag whether data_dir points to simulated data."""
     result = analyse_claim(pid, data_dir)
     result["simulated"] = os.path.basename(os.path.normpath(data_dir)).startswith("data_sim")
+    result["flags"] = ["low_pure_pixels"] if result["pure_pixels"] < config.MIN_PURE_PIXELS else []
     return result
