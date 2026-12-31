@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -256,3 +257,10 @@ def analyse_claim(pid: str, data_dir: Any) -> Dict[str, Any]:
         "reasons": reasons,
         "series": series,
     }
+
+
+def analyse_parcel(pid: str, data_dir: str = "data") -> Dict[str, Any]:
+    """Run analyse_claim and tag whether data_dir points to simulated data."""
+    result = analyse_claim(pid, data_dir)
+    result["simulated"] = os.path.basename(os.path.normpath(data_dir)).startswith("data_sim")
+    return result

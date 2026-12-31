@@ -6,7 +6,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from backend.analysis.damage import analyse_claim  # noqa: E402
+from backend.analysis.damage import analyse_claim, analyse_parcel  # noqa: E402
 
 FIXTURE_DIR = REPO_ROOT / "data_fixture"
 
@@ -38,6 +38,12 @@ class TestAnalyseClaim(unittest.TestCase):
         self.assertEqual(r1["ci_low"], r2["ci_low"])
         self.assertEqual(r1["ci_high"], r2["ci_high"])
         self.assertEqual(r1["pre_D"], r2["pre_D"])
+
+    def test_analyse_parcel_simulated_flag(self):
+        sim_res = analyse_parcel("P1", "data_sim")
+        real_res = analyse_parcel("P1", "data")
+        self.assertTrue(sim_res["simulated"])
+        self.assertFalse(real_res["simulated"])
 
 
 if __name__ == "__main__":
